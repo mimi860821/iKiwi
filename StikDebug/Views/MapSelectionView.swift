@@ -1304,7 +1304,8 @@ struct LocationSimulationView: View {
                 },
                 onPickRoute: { route in
                     applyRouteFavorite(route)
-                }
+                },
+                referenceCoordinate: currentPosition
             )
         }
         .sheet(isPresented: $showSharedList) {

@@ -552,6 +552,8 @@ struct FavoritesSheet: View {
     let onPickCoordinate: (CoordinateFavorite) -> Void
     let onTeleportCoordinate: (CoordinateFavorite) -> Void
     let onPickRoute: (RouteFavorite) -> Void
+    /// Where the phone is now (nearest-first ordering on the "純點" page).
+    var referenceCoordinate: CLLocationCoordinate2D? = nil
 
     private var filter: FavoriteFilter {
         get {
@@ -600,14 +602,27 @@ struct FavoritesSheet: View {
                 Picker("類型", selection: $section) {
                     Text("座標").tag(0)
                     Text("路線").tag(1)
+                    Text("時區").tag(2)
+                    Text("純點").tag(3)
                 }
                 .pickerStyle(.segmented)
                 .padding()
 
-                if section == 0 {
+                switch section {
+                case 0:
                     coordinatesContent
-                } else {
+                case 1:
                     routesContent
+                case 2:
+                    TimeZoneRegionsView { favorite in
+                        onTeleportCoordinate(favorite)
+                        dismiss()
+                    }
+                default:
+                    PureSpotView(referenceCoordinate: referenceCoordinate) { favorite in
+                        onTeleportCoordinate(favorite)
+                        dismiss()
+                    }
                 }
             }
             .fileExporter(
