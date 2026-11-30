@@ -9,6 +9,7 @@
 
 import SwiftUI
 import CoreLocation
+import WebKit
 
 struct PureSpot: Codable {
     var lat: Double
@@ -120,6 +121,97 @@ enum PureSpotParser {
     }
 }
 
+// MARK: - Reading the page in a hidden browser
+
+/// Opens the map page in a small invisible browser and runs the page's own steps
+/// there (read the data, decode it, unzip it), so the site sees an ordinary browser.
+@MainActor
+final class PureSpotWebFetcher: NSObject, WKNavigationDelegate {
+    private var webView: WKWebView?
+    private var continuation: CheckedContinuation<String, Error>?
+    private var attempts = 0
+    private var finished = false
+
+    private static let script = """
+    const html = await (await fetch('/PureSpot/Map')).text();
+    const match = html.match(/atob\\((".*?")\\)/s);
+    if (!match) {
+      return JSON.stringify({ error: 'no-atob', title: document.title, length: html.length, head: html.slice(0, 120) });
+    }
+    const b64 = JSON.parse(match[1]);
+    const bytes = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+    return await new Response(
+      new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))
+    ).text();
+    """
+
+    func fetchJSON() async throws -> String {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<String, Error>) in
+            self.continuation = continuation
+
+            let web = WKWebView(frame: CGRect(x: 0, y: 0, width: 1, height: 1), configuration: WKWebViewConfiguration())
+            web.navigationDelegate = self
+            web.alpha = 0.01
+            web.isUserInteractionEnabled = false
+            // A web view that is on screen (however small) keeps running reliably.
+            let window = UIApplication.shared.connectedScenes
+                .compactMap { $0 as? UIWindowScene }
+                .flatMap { $0.windows }
+                .first { $0.isKeyWindow }
+            window?.addSubview(web)
+            webView = web
+            web.load(URLRequest(url: PureSpotStore.sourceURL))
+
+            // Give up after a minute.
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(60))
+                self?.finish(.failure(SharedListError.message("網頁等了一分鐘還沒有回應。")))
+            }
+        }
+    }
+
+    private func finish(_ result: Result<String, Error>) {
+        guard !finished else { return }
+        finished = true
+        webView?.removeFromSuperview()
+        webView = nil
+        continuation?.resume(with: result)
+        continuation = nil
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        attempts += 1
+        Task { @MainActor in
+            do {
+                let value = try await webView.callAsyncJavaScript(
+                    Self.script,
+                    arguments: [:],
+                    in: nil,
+                    contentWorld: .page
+                )
+                let text = (value as? String) ?? ""
+                // A "checking your browser" page comes first on some sites: try again
+                // once the real page has loaded.
+                if text.contains("\"error\":\"no-atob\""), attempts < 3 {
+                    return
+                }
+                finish(.success(text))
+            } catch {
+                if attempts < 3 { return }
+                finish(.failure(error))
+            }
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        finish(.failure(error))
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        finish(.failure(error))
+    }
+}
+
 // MARK: - Store
 
 @MainActor
@@ -177,6 +269,21 @@ final class PureSpotStore: ObservableObject {
     func refresh() async {
         guard state != .loading else { return }
         state = .loading
+
+        // 1. In a hidden browser (works when the site expects a real browser).
+        var detail = ""
+        do {
+            let json = try await PureSpotWebFetcher().fetchJSON()
+            if let parsed = PureSpotParser.parseJSON(Data(json.utf8)) {
+                store(parsed)
+                return
+            }
+            detail = "網頁回傳的內容讀不出來：" + String(json.prefix(200))
+        } catch {
+            detail = "瀏覽器讀取失敗：" + error.localizedDescription
+        }
+
+        // 2. A plain download of the page.
         do {
             var request = URLRequest(url: Self.sourceURL, timeoutInterval: 30)
             request.setValue(
@@ -185,18 +292,18 @@ final class PureSpotStore: ObservableObject {
             )
             request.setValue("text/html", forHTTPHeaderField: "Accept")
             let (data, response) = try await URLSession.shared.data(for: request)
-            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-                state = .failed("網站沒有正常回應，請稍後再試，或用「從剪貼簿匯入」。")
+            if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+                state = .failed("網站回應 \(http.statusCode)。\n\(detail)")
                 return
             }
-            guard let html = String(data: data, encoding: .utf8),
-                  let parsed = PureSpotParser.parsePage(html) else {
-                state = .failed("讀不到資料。網站可能改版，或不讓 app 讀取。可以改用「從剪貼簿匯入」。")
+            if let html = String(data: data, encoding: .utf8),
+               let parsed = PureSpotParser.parsePage(html) {
+                store(parsed)
                 return
             }
-            store(parsed)
+            state = .failed("讀不到資料，網站可能改版或不讓 app 讀取。\n\(detail)")
         } catch {
-            state = .failed(Self.describe(error))
+            state = .failed("\(Self.describe(error))\n\(detail)")
         }
     }
 
@@ -404,7 +511,7 @@ struct PureSpotView: View {
                     .font(.subheadline)
                     .multilineTextAlignment(.center)
                     .padding(.horizontal)
-                Text("備案：在電腦瀏覽器打開 pikmin.talllkai.com/PureSpot/Map，把網頁原始碼或整理好的 JSON 複製起來，回來按右上角的剪貼簿圖示匯入。")
+                Text("備案：用電腦把網頁原始碼或整理好的 JSON 清單複製起來，傳到手機後，按右上角的剪貼簿圖示匯入。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
