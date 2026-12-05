@@ -9,9 +9,81 @@
 import SwiftUI
 import UIKit
 
+enum InstalledExpiryResult {
+    case found(Date)
+    case notFound
+    case unavailable(String)
+}
+
 enum SignatureExpiry {
-    /// The "ExpirationDate" of the profile SideStore embedded in this app.
+    private static let installedKey = "wayfarer.installedExpiry"
+    static let queryWorkedKey = "wayfarer.profileQueryWorked"
+
+    /// The date to go by: the later of the profile inside the app and the last date
+    /// the phone itself reported. SideStore's "Refresh" renews the profile on the phone
+    /// but leaves the one inside the app as it was, so the embedded date alone is too
+    /// early after a refresh.
     static var expirationDate: Date? {
+        let embedded = embeddedExpiration
+        let stored = UserDefaults.standard.double(forKey: installedKey)
+        guard stored > 0 else { return embedded }
+        let installed = Date(timeIntervalSince1970: stored)
+        guard let embedded else { return installed }
+        return max(embedded, installed)
+    }
+
+    /// True when the date shown came from the phone, not only from the app's own copy.
+    static var isConfirmedOnDevice: Bool {
+        let stored = UserDefaults.standard.double(forKey: installedKey)
+        guard stored > 0 else { return false }
+        guard let embedded = embeddedExpiration else { return true }
+        return stored >= embedded.timeIntervalSince1970
+    }
+
+    /// Asks the phone for the profile that is installed for this app now (the same
+    /// connection the "other apps" page uses). Needs LocalDevVPN.
+    @MainActor
+    static func queryInstalledExpiration() async -> InstalledExpiryResult {
+        guard TunnelManager.shared.isConnected else {
+            return .unavailable("LocalDevVPN 還沒連線，連線後再試。")
+        }
+
+        ProfileLoadGuard.mark("向手機讀取描述檔")
+        let datas: [Data]
+        do {
+            datas = try await Task.detached(priority: .userInitiated) {
+                try JITEnableContext.shared.fetchAllProfiles()
+            }.value
+        } catch {
+            ProfileLoadGuard.finish()
+            return .unavailable("讀取失敗：\(error.localizedDescription)")
+        }
+
+        ProfileLoadGuard.mark("解析描述檔")
+        let bundleID = Bundle.main.bundleIdentifier ?? ""
+        var best: Date?
+        for data in datas {
+            let profile = Profile(data: data)
+            guard profile.decodeError == nil,
+                  let date = profile.expirationDate,
+                  !bundleID.isEmpty,
+                  profile.appId.hasSuffix(bundleID) else {
+                continue
+            }
+            if best.map({ date > $0 }) ?? true {
+                best = date
+            }
+        }
+        ProfileLoadGuard.finish()
+
+        guard let best else { return .notFound }
+        UserDefaults.standard.set(best.timeIntervalSince1970, forKey: installedKey)
+        UserDefaults.standard.set(true, forKey: queryWorkedKey)
+        return .found(best)
+    }
+
+    /// The "ExpirationDate" of the profile SideStore embedded in this app.
+    static var embeddedExpiration: Date? {
         guard let path = Bundle.main.path(forResource: "embedded", ofType: "mobileprovision"),
               let raw = try? Data(contentsOf: URL(fileURLWithPath: path)),
               let start = raw.range(of: Data("<?xml".utf8)),
@@ -64,6 +136,7 @@ final class SignatureExpiryChecker: ObservableObject {
 
     /// Set when the reminder should be shown.
     @Published var prompt: SignatureExpiryInfo?
+    private var isChecking = false
 
     private static func dayString(_ date: Date) -> String {
         let formatter = DateFormatter()
@@ -85,8 +158,34 @@ final class SignatureExpiryChecker: ObservableObject {
         let updater = UpdateChecker.shared
         guard updater.launchCheckFinished, updater.available == nil else { return }
 
-        guard let expiry = SignatureExpiry.expirationDate else { return }
-        UserDefaults.standard.set(today, forKey: Self.lastCheckKey)
+        guard SignatureExpiry.expirationDate != nil, !isChecking else { return }
+        isChecking = true
+
+        Task {
+            // Once reading the phone's own date has worked here, use it: it is the
+            // truth after a SideStore refresh. Wait a moment for the connection.
+            if UserDefaults.standard.bool(forKey: SignatureExpiry.queryWorkedKey),
+               !ProfileLoadGuard.crashedLastTime {
+                var waited = 0
+                while !TunnelManager.shared.isConnected, waited < 8 {
+                    try? await Task.sleep(for: .seconds(1))
+                    waited += 1
+                }
+                _ = await SignatureExpiry.queryInstalledExpiration()
+            }
+            isChecking = false
+            finishCheck(day: today)
+        }
+    }
+
+    private func finishCheck(day: String) {
+        // The update prompt may have appeared in the meantime: it goes first.
+        guard UpdateChecker.shared.available == nil,
+              UserDefaults.standard.string(forKey: Self.lastCheckKey) != day,
+              let expiry = SignatureExpiry.expirationDate else {
+            return
+        }
+        UserDefaults.standard.set(day, forKey: Self.lastCheckKey)
         if expiry.timeIntervalSinceNow < Self.warningDays * 86_400 {
             prompt = SignatureExpiryInfo(expiry: expiry)
         }
@@ -142,7 +241,10 @@ struct SignatureExpiryPromptModifier: ViewModifier {
                     checker.prompt = nil
                 }
             } message: { info in
-                Text("iKiwi 的簽章還剩 \(SignatureExpiry.remainingText(until: info.expiry))（\(SignatureExpiry.dateText(info.expiry)) 到期）。到期後 app 會打不開，請到 SideStore 更新簽章。今天不會再提醒。")
+                Text("iKiwi 的簽章還剩 \(SignatureExpiry.remainingText(until: info.expiry))（\(SignatureExpiry.dateText(info.expiry)) 到期）。到期後 app 會打不開，請到 SideStore 更新簽章。今天不會再提醒。"
+                     + (SignatureExpiry.isConfirmedOnDevice
+                        ? ""
+                        : "\n\n這個日期是 app 裡的資料推算的。如果你剛用 SideStore「重新整理」過，實際日期會比較晚，可以到「工具 → App 到期日」按「查詢實際到期日」確認。"))
             }
     }
 }

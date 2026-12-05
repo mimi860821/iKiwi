@@ -9,13 +9,35 @@
 import SwiftUI
 
 struct SignatureStatusView: View {
-    private let expiry = SignatureExpiry.expirationDate
+    @State private var expiry = SignatureExpiry.expirationDate
+    @State private var confirmed = SignatureExpiry.isConfirmedOnDevice
+    @State private var isQuerying = false
+    @State private var queryMessage: String?
 
     private func color(for expiry: Date) -> Color {
         let days = expiry.timeIntervalSinceNow / 86_400
         if days < 1 { return .red }
         if days < SignatureExpiryChecker.warningDays { return .orange }
         return .green
+    }
+
+    @MainActor
+    private func queryActual() async {
+        guard !isQuerying else { return }
+        isQuerying = true
+        // Pressing the button is a deliberate retry, even after a crash last time.
+        ProfileLoadGuard.finish()
+        switch await SignatureExpiry.queryInstalledExpiration() {
+        case .found(let date):
+            expiry = SignatureExpiry.expirationDate
+            confirmed = SignatureExpiry.isConfirmedOnDevice
+            queryMessage = "手機上的實際到期日：\(SignatureExpiry.dateText(date))。"
+        case .notFound:
+            queryMessage = "手機上找不到這個 app 的描述檔。"
+        case .unavailable(let text):
+            queryMessage = text
+        }
+        isQuerying = false
     }
 
     var body: some View {
@@ -32,6 +54,17 @@ struct SignatureStatusView: View {
                         .foregroundStyle(.secondary)
                 }
                 Button {
+                    Task { await queryActual() }
+                } label: {
+                    Label(isQuerying ? "查詢中…" : "查詢實際到期日", systemImage: "checkmark.shield")
+                }
+                .disabled(isQuerying)
+                if let queryMessage {
+                    Text(queryMessage)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Button {
                     SignatureExpiry.openSideStore()
                 } label: {
                     Label("前往 SideStore 更新簽章", systemImage: "arrow.triangle.2.circlepath")
@@ -39,7 +72,8 @@ struct SignatureStatusView: View {
             } header: {
                 Text("iKiwi")
             } footer: {
-                Text("每天第一次打開 iKiwi 時，如果剩不到 3 天，會提醒你更新簽章。")
+                Text((confirmed ? "這個日期已向手機確認。" : "這個日期來自 app 裡的描述檔。")
+                     + "用 SideStore「重新整理」後，手機上的描述檔會更新，但 app 裡的那份不會，所以日期可能偏早；按「查詢實際到期日」會向手機確認（需要 LocalDevVPN 連線）。每天第一次打開 iKiwi 時，剩不到 3 天會提醒你。")
             }
 
             Section {
