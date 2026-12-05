@@ -363,6 +363,7 @@ struct PureSpotView: View {
     @AppStorage("wayfarer.pureSpotType") private var selectedType = "all"
     @State private var shownCount = 200
     @State private var message: String?
+    @State private var categorySearch = ""
 
     private static let step = 200
 
@@ -382,6 +383,7 @@ struct PureSpotView: View {
         let allRows = rows
         VStack(spacing: 0) {
             header
+            categorySearchField
             categoryChips
 
             if store.spots.isEmpty {
@@ -469,12 +471,36 @@ struct PureSpotView: View {
         .padding(.bottom, 8)
     }
 
+    private var categorySearchField: some View {
+        TextField("搜尋類別", text: $categorySearch)
+            .textFieldStyle(.roundedBorder)
+            .autocorrectionDisabled()
+            .padding(.horizontal)
+            .padding(.bottom, 6)
+    }
+
+    /// The categories that match the search (the one in use always stays).
+    private var matchingCategories: [(type: String, count: Int)] {
+        let needle = categorySearch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !needle.isEmpty else { return store.categories }
+        return store.categories.filter { category in
+            category.type == selectedType
+                || category.type.lowercased().contains(needle)
+                || PureSpotTypeNames.label(for: category.type).lowercased().contains(needle)
+        }
+    }
+
     private var categoryChips: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 chip("全部 \(store.spots.count)", value: "all")
-                ForEach(store.categories, id: \.type) { category in
+                ForEach(matchingCategories, id: \.type) { category in
                     chip("\(PureSpotTypeNames.label(for: category.type)) \(category.count)", value: category.type)
+                }
+                if !categorySearch.isEmpty && matchingCategories.isEmpty {
+                    Text("找不到符合的類別")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
                 }
             }
             .padding(.horizontal)
