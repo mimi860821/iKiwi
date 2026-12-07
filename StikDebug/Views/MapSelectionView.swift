@@ -858,6 +858,10 @@ struct LocationSimulationView: View {
     @State private var spiralRun: SpiralRun?
     /// Which time round it is when a route repeats.
     @State private var repeatCycle = 1
+    /// Update interval of the random walk (set from the speed, adjustable).
+    @AppStorage("wayfarer.rwUpdateInterval") private var rwUpdateInterval: Double = 1.0
+    @State private var randomWalkActive = false
+    @State private var randomWalkLeg = 0
     /// Outline of the spiral shown on the map while it is being set up.
     @State private var spiralPreview: [CLLocationCoordinate2D] = []
     /// The centre of the spiral that was built, so Reset can bring it back.
@@ -1039,7 +1043,7 @@ struct LocationSimulationView: View {
     }
 
     var body: some View {
-        settingChangeHandlers(routeChangeHandlers(changeHandlers(mapContent)))
+        walkChangeHandlers(settingChangeHandlers(routeChangeHandlers(changeHandlers(mapContent))))
     }
 
     /// The connection banner. Swipe it up to shrink it to one line, tap that line (or
@@ -1179,7 +1183,9 @@ struct LocationSimulationView: View {
                             .pickerStyle(.segmented)
                         }
 
-                        if hasRouteContext {
+                        if randomWalkActive {
+                            randomWalkRunningControls
+                        } else if hasRouteContext {
                             routeControls
                         } else {
                             switch panelTab {
@@ -1189,6 +1195,8 @@ struct LocationSimulationView: View {
                                 multiStopControls
                             case .spiral:
                                 spiralControls
+                            case .randomWalk:
+                                randomWalkControls
                             }
                         }
                     }
@@ -1467,6 +1475,10 @@ struct LocationSimulationView: View {
                 playbackElapsedBase = 0
                 playbackRunningSince = nil
                 repeatCycle = 1
+                if randomWalkActive {
+                    randomWalkActive = false
+                    resetRouteSelection()
+                }
             }
         }
         .onChange(of: canCollapsePanel) { _, canCollapse in
@@ -1483,6 +1495,16 @@ struct LocationSimulationView: View {
                 playbackRunningSince = nil
             } else if playbackRunningSince == nil {
                 playbackRunningSince = Date()
+            }
+        }
+    }
+
+    private func walkChangeHandlers<Content: View>(_ content: Content) -> some View {
+        content
+        .onChange(of: speedKmh) { _, newSpeed in
+            // In the random walk the update interval follows the speed (adjustable).
+            if panelTab == .randomWalk {
+                rwUpdateInterval = RandomWalkMath.interval(forSpeedKmh: newSpeed)
             }
         }
     }
@@ -2319,6 +2341,204 @@ extension LocationSimulationView {
         panelTab == .multi && !hasRouteContext
     }
 
+    // MARK: Random walk
+
+    private var randomWalkControls: some View {
+        VStack(spacing: 8) {
+            if let start = coordinate {
+                Text(String(format: "起點：%.5f, %.5f", start.latitude, start.longitude))
+                    .font(.footnote.monospaced())
+                    .foregroundStyle(.secondary)
+            } else {
+                Text("點選地圖設定起點，不設定就從目前位置開始")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+
+            Text("每次在身邊 \(Int(RandomWalkMath.radius)) 公尺內隨機選一個目的地，沿路走過去，到了就接著走下一個，直到你按停止。")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            TravelModeSpeedBar(
+                modeRaw: $travelModeRaw,
+                speedKmh: $speedKmh,
+                updateInterval: $rwUpdateInterval,
+                modeLocked: false,
+                modes: RandomWalkMath.modes
+            )
+
+            HStack(spacing: 8) {
+                Button("停止", action: clear)
+                    .buttonStyle(.bordered)
+                    .tint(.red)
+                    .disabled(!pairingExists || isBusy || !hasActiveSimulation)
+
+                Button {
+                    if let current = currentPosition {
+                        applySelection(current)
+                    }
+                } label: {
+                    Image(systemName: "location.fill")
+                }
+                .buttonStyle(.bordered)
+                .disabled(currentPosition == nil)
+                .accessibilityLabel("把目前位置當起點")
+
+                Button {
+                    showCoordinateInput = true
+                } label: {
+                    Image(systemName: "keyboard")
+                }
+                .buttonStyle(.bordered)
+                .accessibilityLabel("輸入座標")
+
+                Button("開始", action: startRandomWalk)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!pairingExists || isBusy || (coordinate ?? currentPosition) == nil)
+            }
+        }
+    }
+
+    private var randomWalkRunningControls: some View {
+        VStack(spacing: 8) {
+            Text("隨機散步中")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+            HStack(spacing: 4) {
+                Text("第 \(randomWalkLeg + 1) 段")
+                Text("·")
+                PlaybackElapsedText(base: playbackElapsedBase, since: playbackRunningSince)
+            }
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+
+            TravelModeSpeedBar(
+                modeRaw: $travelModeRaw,
+                speedKmh: $speedKmh,
+                updateInterval: $rwUpdateInterval,
+                modeLocked: false,
+                modes: RandomWalkMath.modes
+            )
+
+            Text("速度和更新間隔從下一段開始生效。")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+
+            Button("停止", action: clear)
+                .buttonStyle(.borderedProminent)
+                .tint(.red)
+                .disabled(!pairingExists || isBusy)
+        }
+    }
+
+    /// Goes to the start, then walks leg after leg until stopped.
+    private func startRandomWalk() {
+        guard pairingExists, !isBusy, !isRouteRunning,
+              let start = coordinate ?? currentPosition else {
+            return
+        }
+        stopResendLoop()
+        cancelRoutePlayback(resetMarker: false)
+        runLocationCommand(
+            errorTitle: "隨機散步失敗",
+            errorMessage: { code in
+                "無法開始隨機散步（錯誤 \(code)）。請確認 LocalDevVPN 已開啟、已連上 Wi-Fi，且配對檔有效。" + cellularOnlyHint
+            },
+            operation: { locationUpdateCode(for: start) }
+        ) {
+            beginBackgroundTask()
+            spiralRun = nil
+            let routeID = LocationSimulationSession.shared.startRoute(at: start, coordinates: [start])
+            LocationSimulationSession.shared.armAutoRestore(forRoute: true)
+            simulatedCoordinate = nil
+            routePlaybackCoordinate = start
+            coordinate = nil
+            randomWalkLeg = 0
+            randomWalkActive = true
+            playbackElapsedBase = 0
+            playbackRunningSince = Date()
+            routePlaybackTask = Task { await runRandomWalk(routeID: routeID, start: start) }
+        }
+    }
+
+    private func runRandomWalk(routeID: UUID, start: CLLocationCoordinate2D) async {
+        var current = start
+        var heading = Double.random(in: 0..<360)
+        var failures = 0
+
+        func stillRunning() -> Bool {
+            !Task.isCancelled && LocationSimulationSession.shared.isCurrentRoute(routeID)
+        }
+
+        while stillRunning() {
+            let next = RandomWalkMath.nextDestination(from: current, heading: heading)
+            heading = next.heading
+
+            // Along the roads; a straight line when no road route is found.
+            guard let built = try? await WayfarerRouteBuilder.build(
+                stops: [current, next.coordinate],
+                shape: .oneWay,
+                mode: travelMode,
+                followRoads: true
+            ), built.coordinates.count >= 2 else {
+                if !stillRunning() { return }
+                try? await Task.sleep(for: .seconds(1))
+                continue
+            }
+            guard stillRunning() else { return }
+
+            // Show this leg on the map.
+            routeStartSelection = nil
+            routeEndSelection = RouteSearchSelection(title: "目的地", coordinate: built.coordinates[built.coordinates.count - 1])
+            setRoutePlan(RouteSimulationPlan(
+                displayCoordinates: built.coordinates,
+                distance: built.distance,
+                expectedTravelTime: 0
+            ))
+
+            // Speed and interval are read once per leg.
+            let speedMps = WayfarerSpeed.metersPerSecond(fromKmh: speedKmh)
+            let interval = min(max(rwUpdateInterval, 0.1), 5)
+            let points = RandomWalkMath.timedPoints(along: built.coordinates, speedMps: speedMps, interval: interval)
+            let legStart = ContinuousClock.now
+
+            for point in points {
+                guard stillRunning() else { return }
+                // On the clock of the leg, so the time a send takes does not add up.
+                try? await Task.sleep(
+                    until: legStart + .milliseconds(Int(point.time * 1000)),
+                    clock: .continuous
+                )
+                guard stillRunning() else { return }
+
+                let code = await sendLocationUpdate(for: point.coordinate)
+                guard LocationSimulationSession.shared.isCurrentRoute(routeID) else { return }
+                if code != 0 {
+                    failures += 1
+                    if failures >= 5 {
+                        routePlaybackTask = nil
+                        routePlaybackCoordinate = current
+                        LocationSimulationSession.shared.clearRoute()
+                        startResendLoop(with: current)
+                        alertTitle = "隨機散步失敗"
+                        alertMessage = "無法繼續隨機散步（錯誤 \(code)）。"
+                        connectionErrorMessage = "錯誤 \(code)：無法繼續隨機散步。"
+                        showAlert = true
+                        return
+                    }
+                    continue
+                }
+                failures = 0
+                current = point.coordinate
+                routePlaybackCoordinate = point.coordinate
+                LocationSimulationSession.shared.updateCoordinate(point.coordinate)
+            }
+            randomWalkLeg += 1
+        }
+    }
+
     // MARK: Spiral
 
     private var spiralRadiusClamped: Double {
@@ -2851,7 +3071,7 @@ extension LocationSimulationView {
             result.append(WayfarerMapMarker(
                 id: "pin",
                 coordinate: coordinate,
-                label: panelTab == .spiral ? "圓心" : "圖釘",
+                label: panelTab == .spiral ? "圓心" : (panelTab == .randomWalk ? "起點" : "圖釘"),
                 kind: .pin
             ))
         }
@@ -2993,7 +3213,7 @@ extension LocationSimulationView {
     /// The panel can shrink to one row while a route plays and while stops are being
     /// picked on the map for a multi-stop route.
     private var canCollapsePanel: Bool {
-        isRouteRunning || isMultiStopMode
+        (isRouteRunning && !randomWalkActive) || isMultiStopMode
     }
 
     private func handlePanelDrag(_ translation: CGSize) {
@@ -3479,6 +3699,12 @@ extension LocationSimulationView {
     }
 
     private func panelTabChanged() {
+        if panelTab == .randomWalk {
+            if !RandomWalkMath.modes.contains(travelMode) {
+                travelModeRaw = TravelMode.walking.rawValue
+            }
+            rwUpdateInterval = RandomWalkMath.interval(forSpeedKmh: speedKmh)
+        }
         if panelTab == .multi {
             coordinate = nil
         } else {
@@ -3507,7 +3733,7 @@ extension LocationSimulationView {
         case .multi:
             addStop(target)
             centerMap(on: target)
-        case .spiral:
+        case .spiral, .randomWalk:
             applySelection(target)
             centerMap(on: target)
         }

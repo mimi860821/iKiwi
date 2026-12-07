@@ -50,6 +50,7 @@ enum WayfarerTab: String, CaseIterable, Identifiable {
     case teleport
     case multi
     case spiral
+    case randomWalk
 
     var id: String { rawValue }
 
@@ -58,7 +59,90 @@ enum WayfarerTab: String, CaseIterable, Identifiable {
         case .teleport: return "瞬移"
         case .multi: return "多點路徑"
         case .spiral: return "繞圈"
+        case .randomWalk: return "隨機散步"
         }
+    }
+}
+
+/// Random walk: wander near the current position, always picking the next place a
+/// short way ahead (turning a little at a time) and walking there along the roads.
+/// The numbers follow LocWarp's "follow" walk with forward preference.
+enum RandomWalkMath {
+    /// How far around the walker the next destination is picked.
+    static let radius = 500.0
+    /// Typical turn between one destination and the next, in degrees.
+    static let turnDegrees = 35.0
+    static let modes: [TravelMode] = [.walking, .cycling, .driving]
+
+    /// Seconds between location updates: 1 s up to 5 m/s (18 km/h), 0.5 s above.
+    static func interval(forSpeedKmh speedKmh: Double) -> Double {
+        WayfarerSpeed.metersPerSecond(fromKmh: speedKmh) > 5 ? 0.5 : 1.0
+    }
+
+    private static func gaussian() -> Double {
+        let u1 = Double.random(in: Double.ulpOfOne..<1)
+        let u2 = Double.random(in: 0..<1)
+        return (-2 * log(u1)).squareRoot() * cos(2 * .pi * u2)
+    }
+
+    /// The next destination: the heading changes by a Gaussian turn (at most 120°, so
+    /// the walk never doubles straight back), and the distance is 0.3 to 0.6 of the radius.
+    static func nextDestination(
+        from current: CLLocationCoordinate2D,
+        heading: Double
+    ) -> (coordinate: CLLocationCoordinate2D, heading: Double) {
+        let turn = max(-120, min(120, gaussian() * turnDegrees))
+        let newHeading = (heading + turn).truncatingRemainder(dividingBy: 360)
+        let normalized = newHeading < 0 ? newHeading + 360 : newHeading
+        let step = radius * (0.3 + 0.3 * Double.random(in: 0..<1))
+        let point = SpiralPath.destination(
+            from: current,
+            bearing: normalized * .pi / 180,
+            distance: step
+        )
+        return (point, normalized)
+    }
+
+    /// Where the walker is at each update while following `path` at `speedMps`:
+    /// (point, seconds after the start of the leg). Ends exactly on the last point.
+    static func timedPoints(
+        along path: [CLLocationCoordinate2D],
+        speedMps: Double,
+        interval: Double
+    ) -> [(coordinate: CLLocationCoordinate2D, time: Double)] {
+        guard path.count >= 2, speedMps > 0, interval > 0 else { return [] }
+
+        var cumulative: [Double] = [0]
+        for (a, b) in zip(path, path.dropFirst()) {
+            cumulative.append(cumulative[cumulative.count - 1] + WayfarerRouteBuilder.straightDistance(a, b))
+        }
+        let total = cumulative[cumulative.count - 1]
+        guard total > 0 else { return [] }
+
+        let step = speedMps * interval
+        var result: [(coordinate: CLLocationCoordinate2D, time: Double)] = []
+        var target = step
+        var segment = 0
+        while target < total {
+            while segment < cumulative.count - 2 && cumulative[segment + 1] < target {
+                segment += 1
+            }
+            let from = cumulative[segment]
+            let to = cumulative[segment + 1]
+            let fraction = to > from ? (target - from) / (to - from) : 0
+            let a = path[segment]
+            let b = path[segment + 1]
+            result.append((
+                CLLocationCoordinate2D(
+                    latitude: a.latitude + (b.latitude - a.latitude) * fraction,
+                    longitude: a.longitude + (b.longitude - a.longitude) * fraction
+                ),
+                target / speedMps
+            ))
+            target += step
+        }
+        result.append((path[path.count - 1], total / speedMps))
+        return result
     }
 }
 
@@ -87,7 +171,7 @@ enum SpiralPath {
     }
 
     /// The point `distance` metres from `center` on the given bearing (radians from north).
-    private static func destination(
+    static func destination(
         from center: CLLocationCoordinate2D,
         bearing: Double,
         distance: Double
@@ -413,13 +497,15 @@ struct TravelModeSpeedBar: View {
     @Binding var speedKmh: Double
     @Binding var updateInterval: Double
     var modeLocked: Bool
+    /// The modes offered (all of them unless a screen limits them).
+    var modes: [TravelMode] = TravelMode.allCases
     @FocusState private var speedFieldFocused: Bool
     @FocusState private var intervalFieldFocused: Bool
 
     var body: some View {
         VStack(spacing: 8) {
             Picker("移動模式", selection: $modeRaw) {
-                ForEach(TravelMode.allCases) { mode in
+                ForEach(modes) { mode in
                     Text(mode.title).tag(mode.rawValue)
                 }
             }
