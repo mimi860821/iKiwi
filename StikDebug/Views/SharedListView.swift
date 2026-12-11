@@ -844,7 +844,12 @@ struct SharedListSheet: View {
     let onPick: (SharedItem) -> Void
     let onTeleport: (SharedItem) -> Void
     let onRoute: (RouteFavorite) -> Void
+    /// View mode is on: a route only opens its first point, so the list may stay open.
+    var viewMode = false
 
+    /// Locked: picking a place keeps the list open. Starts open each time the list opens.
+    @State private var locked = false
+    @State private var toastText: String?
     @State private var joinText = ""
     @State private var editorTarget: SharedEditorTarget?
     @State private var infoMessage: String?
@@ -881,8 +886,11 @@ struct SharedListSheet: View {
             .navigationTitle("共享清單")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
+                ToolbarItemGroup(placement: .topBarLeading) {
                     Button("關閉") { dismiss() }
+                    if store.room != nil {
+                        ListLockButton(locked: $locked)
+                    }
                 }
                 if store.room != nil {
                     ToolbarItemGroup(placement: .topBarTrailing) {
@@ -947,6 +955,7 @@ struct SharedListSheet: View {
                     }
                 }
             }
+            .listToast($toastText)
             .task(id: store.room) {
                 await store.fillMissingPlaceInfo()
                 await store.sync(full: true)
@@ -1138,12 +1147,19 @@ struct SharedListSheet: View {
 
     private func row(_ item: SharedItem) -> some View {
         Button {
+            let keepOpen: Bool
             if item.isRoute, let favorite = routeFavorite(item) {
                 onRoute(favorite)
+                keepOpen = locked && viewMode
             } else {
                 onTeleport(item)
+                keepOpen = locked
             }
-            dismiss()
+            if keepOpen {
+                toastText = (viewMode ? "已在 Pikmin Bloom 開啟：" : "已瞬移到：") + item.name
+            } else {
+                dismiss()
+            }
         } label: {
             VStack(alignment: .leading, spacing: 2) {
                 Text(item.isRoute ? "路線 · \(item.name)" : item.name)
@@ -1349,28 +1365,47 @@ struct SharedItemEditor: View {
     let item: SharedItem?
     let defaultCoordinate: CLLocationCoordinate2D?
     let categories: [String]
+    /// Shows the coordinate as fixed text (saving where the phone is now), like 收藏座標.
+    var fixedCoordinate = false
     let onSave: (String, CLLocationCoordinate2D, String, String) -> Void
 
     @State private var name = ""
     @State private var coordinateText = ""
     @State private var category = ""
+    @State private var newCategory = ""
     @State private var note = ""
     @State private var didLoad = false
 
     private var isRoute: Bool { item?.isRoute == true }
 
     private var parsedCoordinate: CLLocationCoordinate2D? {
-        isRoute ? item?.coordinate : SharedCoordinateText.parse(coordinateText)
+        if isRoute { return item?.coordinate }
+        if fixedCoordinate, item == nil { return defaultCoordinate }
+        return SharedCoordinateText.parse(coordinateText)
+    }
+
+    /// A new category typed in wins over the one picked.
+    private var finalCategory: String {
+        let typed = newCategory.trimmingCharacters(in: .whitespacesAndNewlines)
+        return typed.isEmpty ? category : typed
+    }
+
+    /// Existing categories, plus the item's own one if the list does not have it yet.
+    private var pickerCategories: [String] {
+        let trimmed = category.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty || categories.contains(trimmed) { return categories }
+        return categories + [trimmed]
     }
 
     var body: some View {
         NavigationStack {
             Form {
-                Section("名稱") {
-                    TextField("例如：公園入口", text: $name)
-                }
-
-                if !isRoute {
+                if fixedCoordinate, item == nil, let defaultCoordinate {
+                    Section("座標") {
+                        Text(String(format: "%.6f, %.6f", defaultCoordinate.latitude, defaultCoordinate.longitude))
+                            .font(.footnote.monospaced())
+                    }
+                } else if !isRoute {
                     Section {
                         TextField("緯度,經度", text: $coordinateText)
                             .keyboardType(.numbersAndPunctuation)
@@ -1384,20 +1419,23 @@ struct SharedItemEditor: View {
                         if parsedCoordinate == nil && !coordinateText.isEmpty {
                             Text("格式不正確，請輸入像 25.033000,121.565400 這樣的緯度與經度。")
                         } else {
-                            Text("例如 25.033000,121.565400。新增時預設為地圖上目前的圖釘。")
+                            Text("例如 25.033000,121.565400。新增時預設為目前位置。")
                         }
                     }
                 }
 
+                Section("名稱") {
+                    TextField("例如：公園入口", text: $name)
+                }
+
                 Section("分類") {
-                    TextField("選填", text: $category)
-                    if !categories.isEmpty {
-                        Menu("選擇現有分類") {
-                            ForEach(categories, id: \.self) { name in
-                                Button(name) { category = name }
-                            }
+                    Picker("分類", selection: $category) {
+                        Text("未分類").tag("")
+                        ForEach(pickerCategories, id: \.self) { name in
+                            Text(name).tag(name)
                         }
                     }
+                    TextField("或建立新分類（選填）", text: $newCategory)
                 }
 
                 Section("備註") {
@@ -1414,7 +1452,7 @@ struct SharedItemEditor: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("儲存") {
                         if let coordinate = parsedCoordinate {
-                            onSave(name, coordinate, category, note)
+                            onSave(name, coordinate, finalCategory, note)
                             dismiss()
                         }
                     }
@@ -1427,7 +1465,7 @@ struct SharedItemEditor: View {
                 if let item {
                     name = item.name
                     coordinateText = String(format: "%.6f,%.6f", item.latitude, item.longitude)
-                    category = item.category
+                    category = item.category.trimmingCharacters(in: .whitespacesAndNewlines)
                     note = item.note
                 } else if let defaultCoordinate {
                     coordinateText = CoordinateClipboard.text(for: defaultCoordinate)
@@ -1466,7 +1504,8 @@ struct SharedSaveSheet: View {
             SharedItemEditor(
                 item: nil,
                 defaultCoordinate: coordinate,
-                categories: store.categories
+                categories: store.categories,
+                fixedCoordinate: true
             ) { name, point, category, note in
                 store.addItem(name: name, coordinate: point, category: category, note: note)
             }

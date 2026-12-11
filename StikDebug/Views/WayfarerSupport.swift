@@ -587,3 +587,69 @@ struct DwellField: View {
         }
     }
 }
+
+// MARK: - List lock and view mode
+
+/// The lock in the favorites, history and shared lists. Open (the default): picking a
+/// place closes the list. Locked: the list stays open so more places can be tried.
+struct ListLockButton: View {
+    @Binding var locked: Bool
+
+    var body: some View {
+        Button {
+            locked.toggle()
+        } label: {
+            Image(systemName: locked ? "lock.fill" : "lock.open")
+                .foregroundStyle(locked ? Color.orange : Color.accentColor)
+        }
+        .accessibilityLabel(locked ? "已上鎖：點位置後清單不關閉" : "未上鎖：點位置後關閉清單")
+    }
+}
+
+/// A short line at the bottom of a list that goes away by itself.
+private struct ListToast: ViewModifier {
+    @Binding var text: String?
+
+    func body(content: Content) -> some View {
+        content
+            .overlay(alignment: .bottom) {
+                if let text {
+                    Text(text)
+                        .font(.footnote.weight(.semibold))
+                        .lineLimit(2)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(.regularMaterial, in: Capsule())
+                        .overlay(Capsule().stroke(Color.secondary.opacity(0.25)))
+                        .padding(.bottom, 60)
+                        .padding(.horizontal)
+                        .transition(.opacity)
+                        .allowsHitTesting(false)
+                }
+            }
+            .task(id: text) {
+                guard text != nil else { return }
+                try? await Task.sleep(for: .seconds(1.6))
+                if !Task.isCancelled {
+                    withAnimation { text = nil }
+                }
+            }
+    }
+}
+
+extension View {
+    func listToast(_ text: Binding<String?>) -> some View {
+        modifier(ListToast(text: text))
+    }
+}
+
+/// View mode: places open in Pikmin Bloom's wide-area map instead of moving the phone.
+enum PikminBloomLink {
+    static func url(for coordinate: CLLocationCoordinate2D) -> URL? {
+        URL(string: String(
+            format: "pikminbloom:///WIDE_AREA_MAP?LATITUDE=%.6f&LONGITUDE=%.6f",
+            coordinate.latitude,
+            coordinate.longitude
+        ))
+    }
+}

@@ -548,12 +548,28 @@ struct FavoritesSheet: View {
     @State private var renameText = ""
     @State private var renamingCoordinateID: UUID?
     @State private var renamingRouteID: UUID?
+    /// Locked: picking a place keeps the list open. Starts open each time the list opens.
+    @State private var locked = false
+    @State private var toastText: String?
 
     let onPickCoordinate: (CoordinateFavorite) -> Void
     let onTeleportCoordinate: (CoordinateFavorite) -> Void
     let onPickRoute: (RouteFavorite) -> Void
     /// Where the phone is now (nearest-first ordering on the "純點" page).
     var referenceCoordinate: CLLocationCoordinate2D? = nil
+    /// View mode is on: a route only opens its first point, so the list may stay open.
+    var viewMode = false
+
+    /// Sends the place, then closes the list unless it is locked.
+    private func teleport(_ favorite: CoordinateFavorite) {
+        onTeleportCoordinate(favorite)
+        if locked {
+            let name = favorite.name.isEmpty ? CoordinateClipboard.text(for: favorite.coordinate) : favorite.name
+            toastText = (viewMode ? "已在 Pikmin Bloom 開啟：" : "已瞬移到：") + name
+        } else {
+            dismiss()
+        }
+    }
 
     private var filter: FavoriteFilter {
         get {
@@ -615,13 +631,11 @@ struct FavoritesSheet: View {
                     routesContent
                 case 2:
                     TimeZoneRegionsView { favorite in
-                        onTeleportCoordinate(favorite)
-                        dismiss()
+                        teleport(favorite)
                     }
                 default:
                     PureSpotView(referenceCoordinate: referenceCoordinate) { favorite in
-                        onTeleportCoordinate(favorite)
-                        dismiss()
+                        teleport(favorite)
                     }
                 }
             }
@@ -646,8 +660,9 @@ struct FavoritesSheet: View {
             .navigationTitle("收藏")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
+                ToolbarItemGroup(placement: .topBarLeading) {
                     Button("關閉") { dismiss() }
+                    ListLockButton(locked: $locked)
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     Button(selecting ? "完成" : "選取") {
@@ -656,7 +671,24 @@ struct FavoritesSheet: View {
                     }
                     .disabled(section != 0)
 
+
                     Menu {
+                        Picker("排序", selection: $sortRaw) {
+                            ForEach(FavoriteSort.allCases) { option in
+                                Text(option.title).tag(option.rawValue)
+                            }
+                        }
+                    } label: {
+                        Label("排序", systemImage: "arrow.up.arrow.down")
+                    }
+
+                    Menu {
+                        Button {
+                            showCategoryManager = true
+                        } label: {
+                            Label("管理分類…", systemImage: "folder")
+                        }
+                        Divider()
                         Button {
                             showImporter = true
                         } label: {
@@ -669,24 +701,12 @@ struct FavoritesSheet: View {
                         }
                         .disabled(store.data.coordinates.isEmpty && store.data.routes.isEmpty)
                     } label: {
-                        Image(systemName: "arrow.up.arrow.down.square")
+                        Image(systemName: "gearshape")
                     }
-                    .accessibilityLabel("匯入或匯出收藏")
-
-                    Menu {
-                        Picker("排序", selection: $sortRaw) {
-                            ForEach(FavoriteSort.allCases) { option in
-                                Text(option.title).tag(option.rawValue)
-                            }
-                        }
-                    } label: {
-                        Label("排序", systemImage: "arrow.up.arrow.down")
-                    }
-
-                    Button("分類") { showCategoryManager = true }
-                        .disabled(section != 0)
+                    .accessibilityLabel("進階管理：分類、匯入、匯出")
                 }
             }
+            .listToast($toastText)
             .task {
                 await store.fillMissingPlaceInfo()
             }
@@ -938,8 +958,7 @@ struct FavoritesSheet: View {
 
     private func normalRow(_ favorite: CoordinateFavorite) -> some View {
         Button {
-            onTeleportCoordinate(favorite)
-            dismiss()
+            teleport(favorite)
         } label: {
             rowText(favorite)
         }
@@ -1037,7 +1056,11 @@ struct FavoritesSheet: View {
                     ForEach(sortedRoutes) { route in
                         Button {
                             onPickRoute(route)
-                            dismiss()
+                            if locked && viewMode {
+                                toastText = "已在 Pikmin Bloom 開啟：" + route.name
+                            } else {
+                                dismiss()
+                            }
                         } label: {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(route.name)

@@ -176,7 +176,12 @@ struct HistorySheet: View {
 
     let onTeleport: (CLLocationCoordinate2D) -> Void
     let onRoute: (RouteFavorite) -> Void
+    /// View mode is on: a route only opens its first point, so the list may stay open.
+    var viewMode = false
 
+    /// Locked: picking a place keeps the list open. Starts open each time the list opens.
+    @State private var locked = false
+    @State private var toastText: String?
     @State private var savingCoordinate: SaveTarget?
     @State private var showClearConfirm = false
     @State private var showSavedMessage = false
@@ -211,14 +216,16 @@ struct HistorySheet: View {
             .navigationTitle("歷史記錄")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
+                ToolbarItemGroup(placement: .topBarLeading) {
                     Button("關閉") { dismiss() }
+                    ListLockButton(locked: $locked)
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("清除") { showClearConfirm = true }
                         .disabled(store.entries.isEmpty)
                 }
             }
+            .listToast($toastText)
             .task {
                 await store.fillMissingPlaceInfo()
             }
@@ -256,12 +263,19 @@ struct HistorySheet: View {
 
     private func row(_ entry: HistoryEntry) -> some View {
         Button {
+            let keepOpen: Bool
             if entry.isRoute, let route = entry.route {
                 onRoute(route)
+                keepOpen = locked && viewMode
             } else {
                 onTeleport(entry.coordinate)
+                keepOpen = locked
             }
-            dismiss()
+            if keepOpen {
+                toastText = (viewMode ? "已在 Pikmin Bloom 開啟：" : "已瞬移到：") + title(entry)
+            } else {
+                dismiss()
+            }
         } label: {
             HStack(alignment: .top, spacing: 12) {
                 Image(systemName: entry.isRoute ? "point.topleft.down.curvedto.point.bottomright.up" : "mappin.circle.fill")

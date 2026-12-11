@@ -911,6 +911,10 @@ struct LocationSimulationView: View {
     @State private var showSaveBookmark = false
     @State private var showSaveShared = false
     @State private var newBookmarkName = ""
+    /// Where the phone was when 收藏 / 共享收藏 was pressed (the current position, never the pin).
+    @State private var saveTarget: CLLocationCoordinate2D?
+    /// View mode (the eye): places open in Pikmin Bloom instead of moving the phone. Off at launch.
+    @State private var viewMode = false
 
     private var pairingFilePath: String {
         PairingFileStore.prepareURL().path
@@ -1283,13 +1287,13 @@ struct LocationSimulationView: View {
             Text(alertMessage)
         }
         .sheet(isPresented: $showSaveBookmark) {
-            if let pinCoordinate = coordinate {
-                SaveCoordinateSheet(coordinate: pinCoordinate)
+            if let saveTarget {
+                SaveCoordinateSheet(coordinate: saveTarget)
             }
         }
         .sheet(isPresented: $showSaveShared) {
-            if let pinCoordinate = coordinate {
-                SharedSaveSheet(coordinate: pinCoordinate)
+            if let saveTarget {
+                SharedSaveSheet(coordinate: saveTarget)
             }
         }
         .alert("收藏路線", isPresented: $showSaveRoute) {
@@ -1306,43 +1310,40 @@ struct LocationSimulationView: View {
                     applySelection(favorite.coordinate)
                 },
                 onTeleportCoordinate: { favorite in
-                    panelTab = .teleport
-                    applySelection(favorite.coordinate)
-                    DispatchQueue.main.async { simulate() }
+                    teleportTo(favorite.coordinate)
                 },
                 onPickRoute: { route in
                     applyRouteFavorite(route)
                 },
-                referenceCoordinate: currentPosition
+                referenceCoordinate: currentPosition,
+                viewMode: viewMode
             )
         }
         .sheet(isPresented: $showSharedList) {
             SharedListSheet(
-                currentPin: coordinate,
+                currentPin: currentPosition ?? coordinate,
                 onPick: { item in
                     panelTab = .teleport
                     applySelection(item.coordinate)
                 },
                 onTeleport: { item in
-                    panelTab = .teleport
-                    applySelection(item.coordinate)
-                    DispatchQueue.main.async { simulate() }
+                    teleportTo(item.coordinate)
                 },
                 onRoute: { favorite in
                     applyRouteFavorite(favorite)
-                }
+                },
+                viewMode: viewMode
             )
         }
         .sheet(isPresented: $showHistory) {
             HistorySheet(
                 onTeleport: { target in
-                    panelTab = .teleport
-                    applySelection(target)
-                    DispatchQueue.main.async { simulate() }
+                    teleportTo(target)
                 },
                 onRoute: { route in
                     applyRouteFavorite(route)
-                }
+                },
+                viewMode: viewMode
             )
         }
         .sheet(isPresented: $showRouteSearch) {
@@ -1397,8 +1398,12 @@ struct LocationSimulationView: View {
                     applySelection(target)
                 },
                 onTeleport: { target in
-                    applySelection(target)
-                    DispatchQueue.main.async { simulate() }
+                    if viewMode {
+                        openInPikmin(target)
+                    } else {
+                        applySelection(target)
+                        DispatchQueue.main.async { simulate() }
+                    }
                 }
             )
         }
@@ -1722,20 +1727,32 @@ struct LocationSimulationView: View {
 
     private var pinControls: some View {
         VStack(spacing: 10) {
-            if let coord = coordinate {
+            if let current = currentPosition {
                 HStack(spacing: 8) {
-                    Text(String(format: "%.6f, %.6f", coord.latitude, coord.longitude))
+                    Text("目前位置")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    Text(String(format: "%.6f, %.6f", current.latitude, current.longitude))
                         .font(.footnote.monospaced())
                         .foregroundStyle(.secondary)
                     Button {
-                        copyCoordinate(coord)
+                        copyCoordinate(current)
                     } label: {
                         Image(systemName: "doc.on.doc")
                             .font(.footnote)
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("複製座標")
+                    .accessibilityLabel("複製目前位置的座標")
                 }
+                if coordinate == nil {
+                    Text("點選地圖放置圖釘，或按「\(Image(systemName: "keyboard"))」")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            } else if let coord = coordinate {
+                Text(String(format: "圖釘 %.6f, %.6f", coord.latitude, coord.longitude))
+                    .font(.footnote.monospaced())
+                    .foregroundStyle(.secondary)
             } else {
                 Text("點選地圖放置圖釘，或按「\(Image(systemName: "keyboard"))」")
                     .font(.subheadline)
@@ -1761,24 +1778,26 @@ struct LocationSimulationView: View {
                 .accessibilityLabel("輸入座標")
 
                 Button {
-                    showSaveBookmark = true
+                    saveTarget = currentPosition
+                    showSaveBookmark = saveTarget != nil
                 } label: {
                     Image(systemName: "bookmark")
                 }
                 .buttonStyle(.bordered)
                 .tint(.blue)
-                .disabled(coordinate == nil || isRouteRunning)
-                .accessibilityLabel("收藏座標")
+                .disabled(currentPosition == nil || isRouteRunning)
+                .accessibilityLabel("收藏目前位置")
 
                 Button {
-                    showSaveShared = true
+                    saveTarget = currentPosition
+                    showSaveShared = saveTarget != nil
                 } label: {
                     Image(systemName: "person.2.fill")
                 }
                 .buttonStyle(.bordered)
                 .tint(.green)
-                .disabled(coordinate == nil || isRouteRunning)
-                .accessibilityLabel("收藏到共享清單")
+                .disabled(currentPosition == nil || isRouteRunning)
+                .accessibilityLabel("把目前位置收藏到共享清單")
             }
         }
     }
@@ -1892,6 +1911,10 @@ struct LocationSimulationView: View {
     }
 
     private func simulate() {
+        if viewMode {
+            if let coord = coordinate { openInPikmin(coord) }
+            return
+        }
         guard pairingExists, let coord = coordinate, !isBusy else { return }
         runLocationCommand(
             errorTitle: "瞬移失敗",
@@ -1910,6 +1933,12 @@ struct LocationSimulationView: View {
     }
 
     private func simulateRoute() {
+        if viewMode {
+            if let first = routeSourceStops.first ?? routePlaybackSamples.first?.coordinate {
+                openInPikmin(first)
+            }
+            return
+        }
         guard pairingExists,
               let routePlan,
               let firstCoordinate = routePlaybackSamples.first?.coordinate,
@@ -2435,6 +2464,10 @@ extension LocationSimulationView {
 
     /// Goes to the start, then walks leg after leg until stopped.
     private func startRandomWalk() {
+        if viewMode {
+            if let start = coordinate ?? currentPosition { openInPikmin(start) }
+            return
+        }
         guard pairingExists, !isBusy, !isRouteRunning,
               let start = coordinate ?? currentPosition else {
             return
@@ -2913,8 +2946,10 @@ extension LocationSimulationView {
         }
     }
 
+    /// The place/time card shows the current position (the pin only when there is none yet),
+    /// so it matches what its copy button copies.
     private var infoCoordinate: CLLocationCoordinate2D? {
-        displayedRouteCoordinate ?? simulationSession.coordinate ?? coordinate
+        currentPosition ?? coordinate
     }
 
     /// Place/time card and compass; hidden while searching so they do not cover the results.
@@ -2934,6 +2969,7 @@ extension LocationSimulationView {
                         locateButton
                     }
                     mapSourceMenu
+                    viewModeButton
                     if hasActiveSimulation {
                         realLocationButton
                         if let restoreAt = simulationSession.autoRestoreAt {
@@ -3020,9 +3056,58 @@ extension LocationSimulationView {
         showCopied("已複製座標")
     }
 
+    /// Always the current position (simulated spot, or the phone's own), never a pin
+    /// that was tapped by accident.
     private func copyCurrentPosition() {
-        guard let target = infoCoordinate else { return }
+        guard let target = currentPosition else {
+            showCopied("還沒有目前位置")
+            return
+        }
         copyCoordinate(target)
+    }
+
+    /// A place picked from a list: teleport there, or in view mode open it in Pikmin Bloom.
+    private func teleportTo(_ target: CLLocationCoordinate2D) {
+        if viewMode {
+            openInPikmin(target)
+            return
+        }
+        panelTab = .teleport
+        applySelection(target)
+        DispatchQueue.main.async { simulate() }
+    }
+
+    private func openInPikmin(_ target: CLLocationCoordinate2D) {
+        guard let url = PikminBloomLink.url(for: target) else { return }
+        Task { @MainActor in
+            let opened = await UIApplication.shared.open(url)
+            if !opened {
+                showCopied("無法開啟 Pikmin Bloom，請確認已安裝", duration: 2.5)
+            }
+        }
+    }
+
+    /// The eye under the map-style button: turns view mode on and off.
+    private var viewModeButton: some View {
+        Button {
+            withAnimation(.spring(duration: 0.25)) { viewMode.toggle() }
+            showCopied(viewMode ? "開始檢視功能" : "結束檢視功能")
+        } label: {
+            Image(systemName: viewMode ? "eye.fill" : "eye")
+                .font(.system(size: viewMode ? 24 : 18, weight: .semibold))
+                .foregroundStyle(viewMode ? Color.white : Color.primary)
+                .frame(width: viewMode ? 54 : 44, height: viewMode ? 54 : 44)
+                .background {
+                    if viewMode {
+                        Circle().fill(Color.orange)
+                    } else {
+                        Circle().fill(.regularMaterial)
+                    }
+                }
+                .overlay(Circle().stroke(Color.secondary.opacity(0.25)))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(viewMode ? "檢視模式：開啟中，點一下關閉" : "檢視模式：關閉中，點一下開啟")
     }
 
     private func copyRouteStops() {
@@ -3784,6 +3869,10 @@ extension LocationSimulationView {
 
     private func flyToStopAndStart(_ index: Int) {
         guard multiStops.indices.contains(index) else { return }
+        if viewMode {
+            openInPikmin(multiStops[index].coordinate)
+            return
+        }
         guard pairingExists else {
             alertTitle = "還不能開始"
             alertMessage = "尚未匯入配對檔，請先完成設定。"
@@ -3967,6 +4056,12 @@ extension LocationSimulationView {
 
     /// Loads a favorite route into the multi-stop tab and builds it.
     private func applyRouteFavorite(_ favorite: RouteFavorite) {
+        if viewMode {
+            if let first = favorite.stops.first {
+                openInPikmin(CLLocationCoordinate2D(latitude: first.latitude, longitude: first.longitude))
+            }
+            return
+        }
         guard !isRouteRunning else { return }
         resetRouteSelection()
         coordinate = nil
