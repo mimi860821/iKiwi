@@ -1161,6 +1161,22 @@ struct LocationSimulationView: View {
                     .allowsHitTesting(false)
                 }
 
+                // Short messages (copied, view mode, waiting for the phone…) sit just above
+                // the bottom panel, in the middle, where the eye already is.
+                if let message = copyToastText {
+                    Text(message)
+                        .font(.footnote.weight(.semibold))
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(.regularMaterial, in: Capsule())
+                        .overlay(Capsule().stroke(Color.secondary.opacity(0.25)))
+                        .padding(.horizontal, 24)
+                        .padding(.bottom, 8)
+                        .transition(.opacity)
+                        .allowsHitTesting(false)
+                }
+
                 VStack(spacing: 12) {
                     if canCollapsePanel && panelCollapsed {
                         if isRouteRunning {
@@ -1218,19 +1234,6 @@ struct LocationSimulationView: View {
         }
         .overlay(alignment: .top) {
             topOverlay
-        }
-        .overlay(alignment: .top) {
-            if let message = copyToastText {
-                Text(message)
-                    .font(.footnote.weight(.semibold))
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .background(.regularMaterial, in: Capsule())
-                    .overlay(Capsule().stroke(Color.secondary.opacity(0.25)))
-                    .padding(.top, 70)
-                    .transition(.opacity)
-                    .allowsHitTesting(false)
-            }
         }
         .safeAreaInset(edge: .top) {
             if !isDeviceConnected || showConnectedStatus {

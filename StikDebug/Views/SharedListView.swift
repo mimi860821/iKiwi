@@ -241,7 +241,10 @@ final class SharedListStore: ObservableObject {
     /// This person's emoji in the room (nil until the server has given one).
     @Published private(set) var myEmoji: String?
     /// 3 or more once the database has the route columns (0 while unknown).
-    @Published private(set) var serverVersion = 0
+    @Published private(set) var serverVersion = UserDefaults.standard.integer(forKey: SharedListStore.serverVersionKey) {
+        didSet { UserDefaults.standard.set(serverVersion, forKey: Self.serverVersionKey) }
+    }
+    private static let serverVersionKey = "wayfarer.sharedServerVersion"
 
     var routesSupported: Bool { serverVersion >= 3 }
 
@@ -577,11 +580,21 @@ final class SharedListStore: ObservableObject {
     /// Joins the room's member list the first time (and after an app restart, where it
     /// just gets the same emoji back). An older database without the member functions
     /// is simply skipped.
+    /// Asks the database which version it runs. Remembered between launches, so
+    /// sharing a route works without opening the shared list first.
+    @discardableResult
+    func checkServerVersion() async -> Bool {
+        guard let data = try? await Self.rpc("ikiwi_version", [:]),
+              let version = try? JSONDecoder().decode(Int.self, from: data) else {
+            return false
+        }
+        serverVersion = version
+        return true
+    }
+
     private func ensureMember(room currentRoom: String) async {
-        if serverVersion < 3,
-           let data = try? await Self.rpc("ikiwi_version", [:]),
-           let version = try? JSONDecoder().decode(Int.self, from: data) {
-            serverVersion = version
+        if serverVersion < 3 {
+            await checkServerVersion()
         }
         if memberID == nil {
             memberID = UUID()
@@ -1524,12 +1537,18 @@ struct SharedRouteSaveSheet: View {
     @State private var name = ""
     @State private var category = ""
     @State private var note = ""
+    /// nil while asking the server; false when it could not be reached.
+    @State private var versionChecked: Bool?
 
     var body: some View {
         NavigationStack {
             Group {
                 if store.room == nil {
                     notice("還沒有共享房間", "請先到左上角的「共享清單」建立或加入房間。")
+                } else if !store.routesSupported && versionChecked == nil {
+                    ProgressView("正在確認伺服器…")
+                } else if !store.routesSupported && versionChecked == false {
+                    notice("連不上共享伺服器", "請確認網路連線後再試一次。")
                 } else if !store.routesSupported {
                     notice("伺服器還沒有升級", "請先在 Supabase 執行新的 SQL（docs/shared-list.sql），再回來分享路線。")
                 } else {
@@ -1576,6 +1595,14 @@ struct SharedRouteSaveSheet: View {
             }
             .onAppear {
                 if name.isEmpty { name = route.name }
+            }
+            .task {
+                guard store.room != nil else { return }
+                if store.routesSupported {
+                    versionChecked = true
+                    return
+                }
+                versionChecked = await store.checkServerVersion()
             }
         }
         .presentationDetents([.medium, .large])
