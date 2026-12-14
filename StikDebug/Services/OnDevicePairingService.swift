@@ -50,7 +50,7 @@ final class OnDevicePairingService: ObservableObject {
     private var appleTVPINSession: AppleTVPINSession?
     private var exportDirectory: URL?
     private var keepAliveRunning = false
-    private(set) var hostname = "StikDebug"
+    private(set) var hostname = "iKiwi"
 
     private init() {
         appleTVDiscovery.onUpdate = { [weak self] devices in
@@ -79,7 +79,7 @@ final class OnDevicePairingService: ObservableObject {
                 guard self.operationID == operationID else { return }
                 self.operationID = nil
                 self.phoneOperationID = nil
-                self.phase = .failed("Local Network permission is required. Enable it in Settings, then try again.")
+                self.phase = .failed("需要「區域網路」權限。請到「設定 › iKiwi」開啟「區域網路」後再試一次。")
                 return
             }
 
@@ -215,6 +215,8 @@ final class OnDevicePairingService: ObservableObject {
             phase = .success(name: device.name, model: device.model, isLocal: device.isLocal)
             if device.isLocal {
                 NotificationCenter.default.post(name: .pairingFileImported, object: nil)
+                // Start using the new file right away, with no separate import step.
+                TunnelManager.shared.restart()
             }
         case .failure(let message):
             phase = .failed(message)
@@ -235,7 +237,7 @@ final class OnDevicePairingService: ObservableObject {
         var suffix = [characters[Int.random(in: 0..<26)], characters[Int.random(in: 26..<characters.count)]]
         suffix += (0..<4).map { _ in characters[Int.random(in: 0..<characters.count)] }
         suffix.shuffle()
-        return "StikDebug-\(String(suffix))"
+        return "iKiwi-\(String(suffix))"
     }
 
     nonisolated private static func performPairing(
@@ -554,11 +556,11 @@ final class OnDevicePairingService: ObservableObject {
 
         if mode == .localDevice {
             let content = UNMutableNotificationContent()
-            content.title = "StikDebug pairing code"
-            content.body = "Enter \(pin) to finish pairing."
+            content.title = "iKiwi 配對碼"
+            content.body = "在「設定」中輸入 \(pin) 完成配對。"
             content.sound = .default
             UNUserNotificationCenter.current().add(
-                UNNotificationRequest(identifier: "stikdebug.pairing.pin", content: content, trigger: nil)
+                UNNotificationRequest(identifier: "ikiwi.pairing.pin", content: content, trigger: nil)
             )
         }
     }

@@ -10,7 +10,7 @@ struct OnDevicePairingView: View {
         Form {
             content
         }
-        .navigationTitle("Create Pairing File")
+        .navigationTitle("建立配對檔")
         .navigationBarTitleDisplayMode(.inline)
         .animation(.default, value: service.phase)
         .sheet(isPresented: $showingAppPlacement) {
@@ -27,21 +27,28 @@ struct OnDevicePairingView: View {
     private var content: some View {
         switch service.phase {
         case .idle:
+            if !Self.supportsOnDevicePairing {
+                Section {
+                    Label("這支手機的系統版本低於 iOS 27，「設定」裡不會出現配對選項。請改用電腦產生配對檔，再用「匯入配對檔」匯入 iKiwi。", systemImage: "exclamationmark.triangle")
+                        .font(.footnote)
+                        .foregroundStyle(.orange)
+                }
+            }
             Section {
                 Button {
                     pairingAppleTV = false
                     service.start(discoverAppleTVs: false)
                 } label: {
-                    Label("Pair iPhone or iPad", systemImage: "iphone")
+                    Label("配對 iPhone 或 iPad", systemImage: "iphone")
                 }
                 Button {
                     pairingAppleTV = true
                     service.start(advertisePhone: false)
                 } label: {
-                    Label("Pair Apple TV", systemImage: "appletv")
+                    Label("配對 Apple TV", systemImage: "appletv")
                 }
             } footer: {
-                Text("Create a pairing file without a computer. The iPhone or iPad being paired must run iOS or iPadOS 27 or later. Apple TV pairing is also supported.")
+                Text("不用電腦就能建立配對檔，完成後 iKiwi 會直接使用，不需要再複製檔案。要配對的 iPhone 或 iPad 必須是 iOS／iPadOS 27 以上，也可以配對 Apple TV。")
             }
 
         case .discovering:
@@ -50,7 +57,7 @@ struct OnDevicePairingView: View {
                     if service.appleTVDevices.isEmpty {
                         HStack(spacing: 12) {
                             ProgressView()
-                            Text("Looking for Apple TVs…")
+                            Text("正在尋找 Apple TV…")
                                 .foregroundStyle(.secondary)
                         }
                     } else {
@@ -64,27 +71,27 @@ struct OnDevicePairingView: View {
                         }
                     }
                 } header: {
-                    Text("Choose an Apple TV")
+                    Text("選擇 Apple TV")
                 } footer: {
-                    Text("On Apple TV, open Settings › Remotes and Devices › Remote App and Devices.")
+                    Text("在 Apple TV 上打開「設定 › 遙控器與裝置 › 遙控 App 與裝置」。")
                 }
             } else {
                 Section {
                     HStack(spacing: 12) {
                         ProgressView()
-                        Text("Waiting for a device to connect…")
+                        Text("正在等待裝置連線…")
                             .foregroundStyle(.secondary)
                     }
                 }
                 Section {
-                    guideStep(1, "Open Settings on the device being paired.")
-                    guideStep(2, "Go to Privacy & Security › Developer Mode.")
-                    guideStep(3, "Tap Pair with \(service.hostname).")
-                    guideStep(4, "Enter the code shown by StikDebug or in its notification.")
+                    guideStep(1, "在要配對的裝置上打開「設定」。")
+                    guideStep(2, "前往「隱私權與安全性 › 開發者模式」，捲到最下面。")
+                    guideStep(3, "點「與 \(service.hostname) 配對」（Pair with \(service.hostname)）。")
+                    guideStep(4, "輸入 iKiwi 畫面或通知裡顯示的配對碼。")
                 } header: {
-                    Text("On the iPhone or iPad")
+                    Text("在 iPhone 或 iPad 上")
                 } footer: {
-                    Text("For this device, StikDebug stays active while you open Settings. For another device, keep this screen open to see its code.")
+                    Text("配對這支手機時，切到「設定」的期間 iKiwi 會在背景保持運作，配對碼也會以通知顯示。配對另一台裝置時，請讓這個畫面保持開啟以查看配對碼。")
                 }
             }
             cancelSection
@@ -94,8 +101,8 @@ struct OnDevicePairingView: View {
                 HStack(spacing: 12) {
                     ProgressView()
                     Text(service.mode == .appleTV
-                         ? "Pairing with \(service.selectedAppleTVName ?? "Apple TV")…"
-                         : "Confirming the iPhone or iPad pairing…")
+                         ? "正在與 \(service.selectedAppleTVName ?? "Apple TV") 配對…"
+                         : "正在確認 iPhone 或 iPad 的配對…")
                 }
             }
             cancelSection
@@ -104,8 +111,8 @@ struct OnDevicePairingView: View {
             Section {
                 VStack(spacing: 14) {
                     Text(service.mode == .localDevice
-                         ? "Enter this code in Settings on this device"
-                         : "Enter this code on the other device")
+                         ? "在這支手機的「設定」中輸入這組配對碼"
+                         : "在另一台裝置上輸入這組配對碼")
                         .font(.headline)
                         .multilineTextAlignment(.center)
                     Text(pin)
@@ -122,7 +129,7 @@ struct OnDevicePairingView: View {
 
         case .appleTVPIN:
             Section {
-                TextField("Six-digit code", text: $appleTVPIN)
+                TextField("六位數配對碼", text: $appleTVPIN)
                     .keyboardType(.numberPad)
                     .textContentType(.oneTimeCode)
                     .multilineTextAlignment(.center)
@@ -130,28 +137,28 @@ struct OnDevicePairingView: View {
                     .onChange(of: appleTVPIN) { _, newValue in
                         appleTVPIN = String(newValue.filter { $0 >= "0" && $0 <= "9" }.prefix(6))
                     }
-                Button("Pair") {
+                Button("配對") {
                     service.submitAppleTVPIN(appleTVPIN)
                     appleTVPIN = ""
                 }
                 .disabled(appleTVPIN.count != 6)
             } header: {
-                Text("Pair with \(service.selectedAppleTVName ?? "Apple TV")")
+                Text("與 \(service.selectedAppleTVName ?? "Apple TV") 配對")
             } footer: {
-                Text("Enter the six-digit code shown on your Apple TV.")
+                Text("輸入 Apple TV 上顯示的六位數配對碼。")
             }
             cancelSection
 
         case .success(let name, let model, let isLocal):
             Section {
-                Label("Pairing Complete", systemImage: "checkmark.seal.fill")
+                Label("配對完成", systemImage: "checkmark.seal.fill")
                     .foregroundStyle(.green)
                 if !name.isEmpty || !model.isEmpty {
                     Text([name, model].filter { !$0.isEmpty }.joined(separator: " · "))
                         .foregroundStyle(.secondary)
                 }
                 if isLocal {
-                    Label("Now used by StikDebug", systemImage: "checkmark.circle.fill")
+                    Label("iKiwi 已開始使用這份配對檔", systemImage: "checkmark.circle.fill")
                         .foregroundStyle(.green)
                 }
             }
@@ -160,23 +167,23 @@ struct OnDevicePairingView: View {
                     Button {
                         showingAppPlacement = true
                     } label: {
-                        Label("Place in Another App", systemImage: "square.and.arrow.down.on.square")
+                        Label("放到其他 App（例如 SideStore）", systemImage: "square.and.arrow.down.on.square")
                     }
                 }
                 if let exportURL = service.exportURL {
                     ShareLink(item: exportURL) {
-                        Label("Export Pairing File", systemImage: "square.and.arrow.up")
+                        Label("匯出配對檔", systemImage: "square.and.arrow.up")
                     }
                 }
             } footer: {
                 Text(isLocal
-                     ? "The pairing file is saved in StikDebug. You can also place it in a supported app or export it."
-                     : "You can place this pairing file in a supported app on the paired device or export it.")
+                     ? "配對檔已存進 iKiwi。重新配對後，其他 App 手上的舊配對檔可能會失效，可以用上面的按鈕把這份放到 SideStore 等 App，或匯出備份。"
+                     : "可以把這份配對檔放到被配對裝置上的支援 App，或匯出備份。")
             }
 
         case .failed(let message):
             Section {
-                Label("Pairing Failed", systemImage: "xmark.octagon.fill")
+                Label("配對失敗", systemImage: "xmark.octagon.fill")
                     .foregroundStyle(.red)
                 Text(message)
                     .font(.footnote)
@@ -184,16 +191,23 @@ struct OnDevicePairingView: View {
                     .textSelection(.enabled)
             }
             Section {
-                Button("Try Again") {
+                Button("再試一次") {
                     service.reset()
                 }
             }
         }
     }
 
+    /// Pairing this phone with itself needs the "Pair with …" entry that iOS 27 added
+    /// under Developer Mode.
+    static var supportsOnDevicePairing: Bool {
+        if #available(iOS 27.0, *) { return true }
+        return false
+    }
+
     private var cancelSection: some View {
         Section {
-            Button("Cancel", role: .cancel) {
+            Button("取消", role: .cancel) {
                 service.cancel()
             }
         }
@@ -229,12 +243,12 @@ private struct PairingFilePlacementView: View {
             Form {
                 Section {
                     if isLoading {
-                        ProgressView("Loading installed apps…")
+                        ProgressView("正在讀取已安裝的 App…")
                             .frame(maxWidth: .infinity)
                     } else if apps.isEmpty {
                         Text(target == nil
-                             ? "No supported apps were found on this device."
-                             : "No supported apps were found on the paired device.")
+                             ? "這支手機上沒有找到支援的 App。"
+                             : "被配對的裝置上沒有找到支援的 App。")
                             .foregroundStyle(.secondary)
                     } else {
                         ForEach(apps) { app in
@@ -252,15 +266,15 @@ private struct PairingFilePlacementView: View {
                         }
                     }
                 } header: {
-                    Text("Choose an App")
+                    Text("選擇 App")
                 } footer: {
                     Text(target == nil
-                         ? "LocalDevVPN must be enabled. Only apps with known Remote Pairing file destinations are listed. The selected app must allow access to its Documents folder."
-                         : "Keep both devices on the same Wi-Fi network. Apps are read from the paired device. The selected app must allow access to its Documents folder.")
+                         ? "需要開啟 LocalDevVPN。只會列出已知配對檔位置的 App，而且該 App 必須允許存取它的 Documents 資料夾。"
+                         : "請讓兩台裝置連在同一個 Wi-Fi。App 清單讀取自被配對的裝置，而且該 App 必須允許存取它的 Documents 資料夾。")
                 }
                 if let placingApp {
                     Section {
-                        ProgressView("Placing pairing file in \(placingApp.name)…")
+                        ProgressView("正在把配對檔放進 \(placingApp.name)…")
                             .frame(maxWidth: .infinity)
                     }
                 }
@@ -271,16 +285,16 @@ private struct PairingFilePlacementView: View {
                     }
                 }
             }
-            .navigationTitle("Place Pairing File")
+            .navigationTitle("放置配對檔")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Done") { dismiss() }
+                    Button("完成") { dismiss() }
                         .disabled(placingApp != nil)
                 }
             }
             .confirmationDialog(
-                "Replace the pairing file in \(pendingApp?.name ?? "this app")?",
+                "要取代 \(pendingApp?.name ?? "這個 App") 裡的配對檔嗎？",
                 isPresented: Binding(
                     get: { pendingApp != nil },
                     set: { if !$0 { pendingApp = nil } }
@@ -288,13 +302,13 @@ private struct PairingFilePlacementView: View {
                 titleVisibility: .visible,
                 presenting: pendingApp
             ) { app in
-                Button("Place Pairing File", role: .destructive) {
+                Button("放置配對檔", role: .destructive) {
                     pendingApp = nil
                     place(in: app)
                 }
-                Button("Cancel", role: .cancel) { pendingApp = nil }
+                Button("取消", role: .cancel) { pendingApp = nil }
             } message: { app in
-                Text("Writes Documents/\(app.path), replacing any existing pairing file.")
+                Text("會寫入 Documents/\(app.path)，並取代原有的配對檔。")
             }
         }
         .interactiveDismissDisabled(placingApp != nil)
@@ -324,7 +338,7 @@ private struct PairingFilePlacementView: View {
                     try JITEnableContext.shared.placePairingFile(data, in: app, target: target)
                 }.value
                 isError = false
-                message = "Pairing file placed in \(app.name)."
+                message = "已把配對檔放進 \(app.name)。"
             } catch {
                 isError = true
                 message = error.localizedDescription

@@ -76,17 +76,17 @@ struct SettingsView: View {
                     }
                 }
 
-                Section("Pairing File") {
+                Section("配對檔") {
                     NavigationLink {
                         OnDevicePairingView(service: onDevicePairing)
                     } label: {
-                        Label("Pair a Device", systemImage: "iphone.and.arrow.forward")
+                        Label("在 iKiwi 內配對（iOS 27 以上）", systemImage: "iphone.and.arrow.forward")
                     }
 
                     Button {
                         isShowingPairingFilePicker = true
                     } label: {
-                        Label("Import Pairing File", systemImage: "doc.badge.plus")
+                        Label("匯入配對檔", systemImage: "doc.badge.plus")
                     }
                     .disabled(isImportingFile)
 

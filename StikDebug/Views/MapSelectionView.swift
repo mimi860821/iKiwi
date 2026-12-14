@@ -868,6 +868,8 @@ struct LocationSimulationView: View {
     @State private var spiralCenter: CLLocationCoordinate2D?
     /// The top connection banner shrunk to one line (swipe it up).
     @State private var statusCollapsed = false
+    /// The pairing-file setup sheet (pair inside iKiwi or import a file).
+    @State private var showPairingSetup = false
     /// The phone's own location as the system reports it (the simulated one while simulating).
     @State private var userLocation: CLLocationCoordinate2D?
     @State private var routeToShare: RouteFavorite?
@@ -1082,6 +1084,16 @@ struct LocationSimulationView: View {
         } else {
             VStack(spacing: 6) {
                 DeviceConnectionStatusView(errorMessage: connectionErrorMessage)
+                if !pairingExists {
+                    Button {
+                        showPairingSetup = true
+                    } label: {
+                        Label("設定配對檔", systemImage: "iphone.and.arrow.forward")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                }
                 // The little bar, inside the box, says it can be swiped up to shrink it.
                 if !isDeviceConnected {
                     Capsule()
@@ -1288,6 +1300,15 @@ struct LocationSimulationView: View {
             Button("好", role: .cancel) { }
         } message: {
             Text(alertMessage)
+        }
+        .sheet(isPresented: $showPairingSetup) {
+            PairingSetupView()
+        }
+        .onAppear {
+            // First launch without a pairing file: offer the setup once per app run.
+            guard !pairingExists, !PairingSetupPrompt.offered else { return }
+            PairingSetupPrompt.offered = true
+            showPairingSetup = true
         }
         .sheet(isPresented: $showSaveBookmark) {
             if let saveTarget {
@@ -3878,7 +3899,7 @@ extension LocationSimulationView {
         }
         guard pairingExists else {
             alertTitle = "還不能開始"
-            alertMessage = "尚未匯入配對檔，請先完成設定。"
+            alertMessage = "尚未設定配對檔。請點上方連線狀態裡的「設定配對檔」，在 iKiwi 內配對或匯入。"
             showAlert = true
             return
         }
