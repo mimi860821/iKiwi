@@ -66,7 +66,6 @@ enum WayfarerTab: String, CaseIterable, Identifiable {
 
 /// Random walk: wander near the current position, always picking the next place a
 /// short way ahead (turning a little at a time) and walking there along the roads.
-/// The numbers follow LocWarp's "follow" walk with forward preference.
 enum RandomWalkMath {
     /// How far around the walker the next destination is picked.
     static let radius = 500.0

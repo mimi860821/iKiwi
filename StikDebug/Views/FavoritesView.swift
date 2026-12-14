@@ -60,15 +60,15 @@ struct FavoritesData: Codable {
     var routes: [RouteFavorite] = []
 }
 
-// MARK: - Bookmark file import (LocWarp format)
+// MARK: - Bookmark file import (categories plus bookmarks)
 
-private struct LocWarpCategory: Decodable {
+private struct BookmarkFileCategory: Decodable {
     let id: String
     let name: String
     let sort_order: Int?
 }
 
-private struct LocWarpBookmark: Decodable {
+private struct BookmarkFileEntry: Decodable {
     let name: String?
     let lat: Double?
     let lng: Double?
@@ -77,9 +77,9 @@ private struct LocWarpBookmark: Decodable {
     let country_code: String?
 }
 
-private struct LocWarpFile: Decodable {
-    let categories: [LocWarpCategory]?
-    let bookmarks: [LocWarpBookmark]
+private struct BookmarkFileData: Decodable {
+    let categories: [BookmarkFileCategory]?
+    let bookmarks: [BookmarkFileEntry]
 }
 
 struct BookmarkImportSummary {
@@ -211,8 +211,6 @@ final class FavoritesStore: ObservableObject {
         return category.name
     }
 
-    /// Imports a bookmarks file exported by LocWarp (categories plus bookmarks).
-    /// Already present favorites (same name and coordinate) are skipped.
     /// JSON for the whole favorites list, ready to be saved as a file.
     func exportData() throws -> Data {
         let file = FavoritesExportFile(
@@ -226,7 +224,7 @@ final class FavoritesStore: ObservableObject {
         return try encoder.encode(file)
     }
 
-    /// Imports a file made by "export" or a LocWarp bookmarks file.
+    /// Imports a file made by "export" or a bookmarks file (categories plus bookmarks).
     func importFavorites(_ raw: Data) throws -> BookmarkImportSummary {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
@@ -234,7 +232,7 @@ final class FavoritesStore: ObservableObject {
            file.format == "ikiwi-favorites" {
             return importExported(file)
         }
-        return try importLocWarpBookmarks(raw)
+        return try importBookmarksJSON(raw)
     }
 
     private func importExported(_ file: FavoritesExportFile) -> BookmarkImportSummary {
@@ -297,8 +295,10 @@ final class FavoritesStore: ObservableObject {
         return summary
     }
 
-    func importLocWarpBookmarks(_ raw: Data) throws -> BookmarkImportSummary {
-        let file = try JSONDecoder().decode(LocWarpFile.self, from: raw)
+    /// Imports a bookmarks file (categories plus bookmarks).
+    /// Already present favorites (same name and coordinate) are skipped.
+    func importBookmarksJSON(_ raw: Data) throws -> BookmarkImportSummary {
+        let file = try JSONDecoder().decode(BookmarkFileData.self, from: raw)
         var summary = BookmarkImportSummary()
 
         var categoryMap: [String: UUID] = [:]
