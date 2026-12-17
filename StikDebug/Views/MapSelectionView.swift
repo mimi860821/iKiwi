@@ -908,11 +908,11 @@ struct LocationSimulationView: View {
     // Bookmarks
     @State private var bookmarks: [LocationBookmark] = []
     @State private var showBookmarks = false
-    @State private var showSaveBookmark = false
-    @State private var showSaveShared = false
     @State private var newBookmarkName = ""
     /// Where the phone was when 收藏 / 共享收藏 was pressed (the current position, never the pin).
-    @State private var saveTarget: CLLocationCoordinate2D?
+    /// Handed to the sheet itself, so the sheet never opens before it has the coordinate
+    /// (a sheet that read it from separate state could open blank the first time).
+    @State private var pendingSave: PendingSave?
     /// View mode (the eye): places open in Pikmin Bloom instead of moving the phone. Off at launch.
     @State private var viewMode = false
 
@@ -1289,14 +1289,11 @@ struct LocationSimulationView: View {
         } message: {
             Text(alertMessage)
         }
-        .sheet(isPresented: $showSaveBookmark) {
-            if let saveTarget {
-                SaveCoordinateSheet(coordinate: saveTarget)
-            }
-        }
-        .sheet(isPresented: $showSaveShared) {
-            if let saveTarget {
-                SharedSaveSheet(coordinate: saveTarget)
+        .sheet(item: $pendingSave) { target in
+            if target.shared {
+                SharedSaveSheet(coordinate: target.coordinate)
+            } else {
+                SaveCoordinateSheet(coordinate: target.coordinate)
             }
         }
         .alert("收藏路線", isPresented: $showSaveRoute) {
@@ -1781,8 +1778,7 @@ struct LocationSimulationView: View {
                 .accessibilityLabel("輸入座標")
 
                 Button {
-                    saveTarget = currentPosition
-                    showSaveBookmark = saveTarget != nil
+                    pendingSave = currentPosition.map { PendingSave(coordinate: $0, shared: false) }
                 } label: {
                     Image(systemName: "bookmark")
                 }
@@ -1792,8 +1788,7 @@ struct LocationSimulationView: View {
                 .accessibilityLabel("收藏目前位置")
 
                 Button {
-                    saveTarget = currentPosition
-                    showSaveShared = saveTarget != nil
+                    pendingSave = currentPosition.map { PendingSave(coordinate: $0, shared: true) }
                 } label: {
                     Image(systemName: "person.2.fill")
                 }
@@ -4619,4 +4614,11 @@ private struct PlaybackElapsedText: View {
                 .monospacedDigit()
         }
     }
+}
+
+/// The place 收藏 / 共享收藏 is about to save, and which of the two it is.
+private struct PendingSave: Identifiable {
+    let id = UUID()
+    let coordinate: CLLocationCoordinate2D
+    let shared: Bool
 }
